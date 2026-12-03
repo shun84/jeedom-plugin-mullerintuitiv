@@ -19,7 +19,6 @@ require_once __DIR__  . '/../../../../core/php/core.inc.php';
 include_file('core', 'homes', 'class', 'mullerintuitiv');
 include_file('core', 'measure', 'class', 'mullerintuitiv');
 include_file('core', 'rooms', 'class', 'mullerintuitiv');
-include_file('core', 'schedules', 'class', 'mullerintuitiv');
 include_file('core', 'token', 'class', 'mullerintuitiv');
 include_file('core', 'mullerintuitivApi', 'php', 'mullerintuitiv');
 /*

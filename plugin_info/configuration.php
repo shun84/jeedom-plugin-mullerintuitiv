@@ -32,7 +32,7 @@ if (!isConnect()) {
     <div class="form-group">
         <label for="mdp" class="col-md-4 control-label">{{Mot de passe}}</label>
         <div class="input-group col-md-2">
-            <input type="text" class="inputPassword configKey form-control" id="mdp"  data-l1key="mdp"/>
+            <input type="text" autocomplete="off" class="inputPassword configKey form-control" id="mdp" data-l1key="mdp"/>
             <span class="input-group-btn">
                 <a class="btn btn-default form-control bt_showPass roundedRight"><i class="fas fa-eye"></i></a>
             </span>

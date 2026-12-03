@@ -101,7 +101,7 @@ class measure
         $token = token::getAccesToken();
         $mullerintuitivApi = new mullerintuitivApi();
 
-        $rooms = $mullerintuitivApi->getHomeMeasure(
+        $homes = $mullerintuitivApi->getHomeMeasure(
             $modulesid,
             $token,
             $dateend,
@@ -110,7 +110,7 @@ class measure
             $homeid
         );
 
-        return $rooms['body']['home']['modules'][0]['measures'];
+        return $homes['body']['home']['modules'][0]['measures'] ?? [];
     }
 
     /**
@@ -137,7 +137,7 @@ class measure
             $homeid
         );
 
-        return $rooms['body']['home']['rooms'][0]['measures'];
+        return $rooms['body']['home']['rooms'][0]['measures'] ?? [];
     }
 
     public static function getAllMeasures(

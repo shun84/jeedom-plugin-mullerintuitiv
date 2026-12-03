@@ -131,8 +131,9 @@ document.querySelector('.eqLogicAction[data-action="synmodules"]').addEventListe
 document.querySelector('[data-action="getSchedules"]').addEventListener('click', function () {
     jeeDialog.dialog({
         id: 'planning',
-        width: 445,
-        height: 500,
+        // Une ligne par jour : large et peu haute ; adaptée aux petits écrans
+        width: Math.min(860, window.innerWidth - 40),
+        height: Math.min(470, window.innerHeight - 40),
         contentUrl: 'index.php?v=d&plugin=mullerintuitiv&modal=schedules'
     })
 })

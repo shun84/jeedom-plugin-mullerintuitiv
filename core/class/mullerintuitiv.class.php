@@ -19,16 +19,23 @@
 /* * ***************************Includes********************************* */
 require_once __DIR__  . '/../../core/php/mullerintuitiv.inc.php';
 
+
 class mullerintuitiv extends eqLogic {
 
     /*     * *************************Attributs****************************** */
     public static array $_widgetPossibility = [
         'custom' => true,
-        'custom::layout' => true
+        'custom::layout' => false
     ];
+
+    /** Mot de passe et jetons chiffrés dans la base Jeedom. */
+    public static $_encryptConfigKey = ['mdp', 'access_token', 'refresh_token'];
 
     protected const ICONWINDOWSON = '<i class="icon jeedom-fenetre-ouverte"></i>';
     protected const ICONWINDOWSOFF = '<i class="icon jeedom-fenetre-ferme"></i>';
+
+    /** Fin « sans limite » renvoyée par l'API pour un mode non manuel. */
+    protected const NO_END = 2147483647;
 
     /*     * ***********************Methode static*************************** */
 
@@ -42,7 +49,6 @@ class mullerintuitiv extends eqLogic {
                 '#_icon_off_#' => self::ICONWINDOWSOFF
             ]
         ];
-
         $return['info']['string']['boost'] = [
             'template' => 'tmplmultistate',
             'test' => [
@@ -58,217 +64,515 @@ class mullerintuitiv extends eqLogic {
                 ]
             ]
         ];
-
         return $return;
     }
 
+    /** Identifiants changés dans la configuration : la session est rouverte au prochain appel. */
+    public static function postConfig_login($_value): void
+    {
+        token::clear();
+    }
+
+    public static function postConfig_mdp($_value): void
+    {
+        token::clear();
+    }
+
     /**
+     * Bouton « Synchroniser » : crée la maison et ses pièces, puis lit leur état.
      * @throws Exception
      */
     public static function getSynMods(): void
     {
-        $homes = homes::getHomes();
-        $roomsidandname = homes::getRoomsIdAndName();
-
-        foreach ($homes as $home){
-            $mullerintuitivhome = eqLogic::byLogicalId( 'mullerintuitiv_home_'.$home['id'], 'mullerintuitiv');
-            if (!is_object($mullerintuitivhome)) {
-                $mullerintuitivhome = new mullerintuitiv();
-                $mullerintuitivhome->setName($home['name']);
-                $mullerintuitivhome->setLogicalId('mullerintuitiv_home_'.$home['id']);
-                $mullerintuitivhome->setEqType_name('mullerintuitiv');
-                $mullerintuitivhome->setConfiguration('mullerintuitiv_id', $home['id']);
-                $mullerintuitivhome->setConfiguration('mullerintuitiv_type','home');
-                $mullerintuitivhome->setConfiguration('mullerintuitiv_therm_relay',$home['modules'][0]['id']);
-                $mullerintuitivhome->setIsVisible(1);
-                $mullerintuitivhome->setIsEnable(1);
-                $mullerintuitivhome->setCategory('heating', 1);
+        foreach (homes::getHomes() as $home) {
+            $eqhome = eqLogic::byLogicalId('mullerintuitiv_home_' . $home['id'], 'mullerintuitiv');
+            if (!is_object($eqhome)) {
+                $eqhome = new mullerintuitiv();
+                $eqhome->setName($home['name']);
+                $eqhome->setLogicalId('mullerintuitiv_home_' . $home['id']);
+                $eqhome->setEqType_name('mullerintuitiv');
+                $eqhome->setConfiguration('mullerintuitiv_id', $home['id']);
+                $eqhome->setConfiguration('mullerintuitiv_type', 'home');
+                $eqhome->setConfiguration('mullerintuitiv_therm_relay', $home['modules'][0]['id'] ?? '');
+                $eqhome->setIsVisible(1);
+                $eqhome->setIsEnable(1);
+                $eqhome->setCategory('heating', 1);
+                $eqhome->save();
             }
-            $mullerintuitivhome->save();
-
-            foreach ($roomsidandname as $room){
-                $mullerintuitivmodule = eqLogic::byLogicalId( 'mullerintuitiv_'.$room['id'], 'mullerintuitiv');
-                if (!is_object($mullerintuitivmodule)) {
-                    $mullerintuitivmodule = new mullerintuitiv();
-                    $mullerintuitivmodule->setName($room['name']);
-                    $mullerintuitivmodule->setLogicalId('mullerintuitiv_'.$room['id']);
-                    $mullerintuitivmodule->setEqType_name('mullerintuitiv');
+            foreach ($home['rooms'] ?? [] as $room) {
+                $eqroom = eqLogic::byLogicalId('mullerintuitiv_' . $room['id'], 'mullerintuitiv');
+                if (!is_object($eqroom)) {
+                    $eqroom = new mullerintuitiv();
+                    $eqroom->setName($room['name']);
+                    $eqroom->setLogicalId('mullerintuitiv_' . $room['id']);
+                    $eqroom->setEqType_name('mullerintuitiv');
+                    $eqroom->setIsVisible(1);
+                    $eqroom->setIsEnable(1);
+                    $eqroom->setCategory('heating', 1);
                 }
-                $mullerintuitivmodule->setConfiguration('mullerintuitiv_id',$room['id']);
-                $mullerintuitivmodule->setConfiguration('mullerintuitiv_type',$room['type']);
-                $mullerintuitivmodule->setConfiguration('mullerintuitiv_therm_relay',$room['therm_relay']);
-                $mullerintuitivmodule->setIsVisible(1);
-                $mullerintuitivmodule->setIsEnable(1);
-                $mullerintuitivmodule->setCategory('heating', 1);
-                $mullerintuitivmodule->save();
+                $eqroom->setConfiguration('mullerintuitiv_id', $room['id']);
+                $eqroom->setConfiguration('mullerintuitiv_type', $room['type'] ?? '');
+                $eqroom->setConfiguration('mullerintuitiv_therm_relay', $room['therm_relay'] ?? '');
+                $eqroom->setConfiguration('mullerintuitiv_home_id', $home['id']);
+                $eqroom->save();
             }
         }
+        self::refreshAll();
     }
 
     public static function cron10(): void
     {
-        foreach (self::byType('mullerintuitiv') as $eqLogic) {
-            $eqLogic->updateApiMullerIntuitiv($eqLogic->getConfiguration('mullerintuitiv_id'));
+        self::refreshAll();
+    }
+
+    /**
+     * Une lecture pour tout le plugin : maisons et plannings, état des pièces, consommation du jour
+     * (3 appels pour une maison), partagée par tous les équipements activés.
+     */
+    public static function refreshAll(string $_onlyHome = ''): void
+    {
+        $eqLogics = eqLogic::byType('mullerintuitiv', true);
+        if (count($eqLogics) == 0) {
+            return;
+        }
+        try {
+            $homes = homes::getHomes();
+        } catch (Throwable $e) {
+            foreach ($eqLogics as $eqLogic) {
+                $eqLogic->setOffline($e->getMessage());
+            }
+            return;
+        }
+        foreach ((array) $homes as $home) {
+            if ($_onlyHome !== '' && $home['id'] !== $_onlyHome) {
+                continue;
+            }
+            $roomIds = array_column($home['rooms'] ?? [], 'id');
+            $members = [];
+            foreach ($eqLogics as $eqLogic) {
+                $id = (string) $eqLogic->getConfiguration('mullerintuitiv_id');
+                if ($id === $home['id'] || in_array($id, $roomIds, true)) {
+                    $members[] = $eqLogic;
+                }
+            }
+            if (count($members) == 0) {
+                continue;
+            }
+            try {
+                $status = [];
+                foreach (rooms::getRooms($home['id']) as $room) {
+                    $status[$room['id']] = $room;
+                }
+            } catch (Throwable $e) {
+                foreach ($members as $eqLogic) {
+                    $eqLogic->setOffline($e->getMessage());
+                }
+                continue;
+            }
+            $energy = self::readEnergy($home, $members);
+            foreach ($members as $eqLogic) {
+                if ($eqLogic->isHome()) {
+                    $eqLogic->applyHome($home);
+                } elseif (isset($status[$eqLogic->getConfiguration('mullerintuitiv_id')])) {
+                    $eqLogic->applyRoom($home, $status[$eqLogic->getConfiguration('mullerintuitiv_id')], $energy);
+                }
+            }
         }
     }
 
+    /** Consommation du jour (kWh) de toutes les pièces en un seul appel ; [] si indisponible. */
+    private static function readEnergy(array $home, array $members): array
+    {
+        $rooms = [];
+        foreach ($members as $eqLogic) {
+            if (!$eqLogic->isHome() && is_object($eqLogic->getCmd('info', 'energy'))) {
+                $rooms[] = [(string) $eqLogic->getConfiguration('mullerintuitiv_id'), (string) $eqLogic->getConfiguration('mullerintuitiv_therm_relay')];
+            }
+        }
+        if (count($rooms) == 0) {
+            return [];
+        }
+        try {
+            $result = (new mullerintuitivApi())->getRoomsMeasure($rooms, token::getAccesToken(), strtotime('today 23:59:59'), strtotime('today'), '1day', $home['id']);
+        } catch (Throwable $e) {
+            log::add('mullerintuitiv', 'debug', 'Consommation indisponible : ' . $e->getMessage());
+            return [];
+        }
+        $energy = [];
+        foreach ($result['body']['home']['rooms'] ?? [] as $i => $room) {
+            $id = $room['id'] ?? ($rooms[$i][0] ?? null);
+            $value = $room['measures'][0]['value'][0][0] ?? null;
+            if ($id !== null && is_numeric($value)) {
+                $energy[$id] = round($value / 1000, 3);
+            }
+        }
+        return $energy;
+    }
+
+    /** Libellés enregistrés dans les commandes « Mode » (inchangés pour les scénarios). */
     public static function replaceMode(string $mode)
     {
-        if ($mode === 'schedule' || $mode === 'home'){
-            return str_replace($mode, 'Home',$mode);
-        } elseif ($mode === mullerintuitivApi::MODE['HG']){
-            return str_replace($mode, 'Hors Gel',$mode);
-        } elseif ($mode === mullerintuitivApi::MODE['ABSENT']){
-            return str_replace($mode, 'Absent',$mode);
-        } elseif ($mode === 'manual'){
-            return str_replace($mode, 'Manuel',$mode);
-        } elseif ($mode === mullerintuitivApi::MODE['OFF']){
-            return str_replace($mode, 'Arreter',$mode);
-        }
-
-        return false;
+        $labels = [
+            'schedule' => 'Home',
+            'home' => 'Home',
+            mullerintuitivApi::MODE['HG'] => 'Hors Gel',
+            mullerintuitivApi::MODE['ABSENT'] => 'Absent',
+            'manual' => 'Manuel',
+            mullerintuitivApi::MODE['OFF'] => 'Arreter',
+            'max' => 'Boost',
+        ];
+        return $labels[$mode] ?? ($mode === '' ? false : ucfirst($mode));
     }
 
     /*     * *********************Méthodes d'instance************************* */
 
-    /**
-     * @throws Exception
-     */
-    public function getChauffe(): string
+    public function isHome(): bool
     {
-        $getschedules = schedules::getSchedules();
-        $getdate = getdate();
-        $getday = $getdate['wday'];
-        $joursemaine = [
-            'dimanche',
-            'lundi',
-            'mardi',
-            'mercredi',
-            'jeudi',
-            'vendredi',
-            'samedi'
-        ];
-        $getdatehours = date('H:i');
-        $getheuredays = [];
+        return $this->getConfiguration('mullerintuitiv_type') === 'home' || strpos((string) $this->getLogicalId(), 'mullerintuitiv_home') === 0;
+    }
 
-        foreach ($getschedules['planningall'] as $days){
-            foreach ((array)$days[$joursemaine[$getday]] as $day){
-                foreach ($day['plage'] as $plage){
-                    $getheuredays[] = ['date' => $plage['date'], 'zone' => $plage['zone']];
-                }
+    public function setOffline(string $_message): void
+    {
+        if ($this->getCache('offline', 0) != 1) {
+            log::add('mullerintuitiv', 'warning', $this->getHumanName() . ' : ' . $_message);
+            $this->setCache('offline', 1);
+        }
+        $this->checkAndUpdateCmd('online', 0);
+    }
+
+    private function setOnline(): void
+    {
+        if ($this->getCache('offline', 0) == 1) {
+            log::add('mullerintuitiv', 'info', $this->getHumanName() . ' : ' . __('cloud Intuis de nouveau joignable', __FILE__));
+            $this->setCache('offline', 0);
+        }
+        $this->checkAndUpdateCmd('online', 1);
+    }
+
+    /** Maison : mode, planning actif (et liste des plannings), prochaine chauffe. */
+    public function applyHome(array $home): void
+    {
+        $this->setOnline();
+        $this->checkAndUpdateCmd('therm_mode', self::replaceMode((string) ($home['therm_mode'] ?? '')));
+        $this->setCache('default_duration', (int) ($home['therm_setpoint_default_duration'] ?? 180));
+        $schedules = self::thermSchedules($home);
+        $set = $this->getCmd('action', 'setschedule');
+        if (is_object($set)) {
+            $list = [];
+            foreach ($schedules as $i => $schedule) {
+                $list[] = $i . '|' . str_replace(['|', ';'], ' ', $schedule['name']);
             }
-
-            $j = 1;
-            foreach ($getheuredays as $getheureday){
-                if ($getdatehours >= '00:00' && $getdatehours <= $getheuredays[1]['date']){
-                    foreach ($getschedules['planningall']['zones'] as $zone){
-                        if ($zone['id'] === $getheuredays[0]['zone']){
-                            return $zone['name'].' -> '.$getheuredays[1]['date'];
-                        }
-                    }
-                }
-
-                if ($getdatehours >= $getheureday['date'] && $getdatehours <= $getheuredays[$j]['date']){
-                    foreach ($getschedules['planningall']['zones'] as $zone){
-                        if ($zone['id'] === $getheureday['zone']){
-                            return $zone['name'].' -> '.$getheuredays[$j]['date'];
-                        }
-                    }
-                }
-
-                if ($getheuredays[$j]['date'] === null && $getdatehours <= '23:59'){
-                    foreach ($getschedules['planningall']['zones'] as $zone){
-                        $lastplageday = end($getheuredays);
-                        $lastplagezone = prev($getheuredays);
-                        if ($zone['id'] === $lastplagezone['zone']){
-                            return $zone['name'].' -> '.$lastplageday['date'];
-                        }
-                    }
-                }
-                $j++;
+            if ($set->getConfiguration('listValue') !== implode(';', $list)) {
+                $set->setConfiguration('listValue', implode(';', $list));
+                $set->save();
             }
         }
+        foreach ($schedules as $i => $schedule) {
+            if (!empty($schedule['selected'])) {
+                $this->checkAndUpdateCmd('getschedule', $i);
+            }
+        }
+        $this->checkAndUpdateCmd('getchauffe', self::nextHeating($home));
+    }
 
-        return 'En cours';
+    /** Pièce : température, consigne, mode, fin du mode manuel, fenêtre, boost, consommation. */
+    public function applyRoom(array $home, array $room, array $energy): void
+    {
+        $this->setOnline();
+        if ($this->getConfiguration('mullerintuitiv_home_id') !== $home['id']) {
+            $this->setConfiguration('mullerintuitiv_home_id', $home['id']);
+            $this->save(true);
+        }
+        $this->setCache('default_duration', (int) ($home['therm_setpoint_default_duration'] ?? 180));
+        if (isset($room['therm_measured_temperature']) && is_numeric($room['therm_measured_temperature'])) {
+            $this->checkAndUpdateCmd('therm_measured_temperature', $room['therm_measured_temperature']);
+        }
+        if (isset($room['therm_setpoint_temperature']) && is_numeric($room['therm_setpoint_temperature'])) {
+            $this->checkAndUpdateCmd('therm_setpoint_temperature', $room['therm_setpoint_temperature']);
+        }
+        $mode = (string) ($room['therm_setpoint_mode'] ?? '');
+        $this->checkAndUpdateCmd('therm_setpoint_mode', self::replaceMode($mode));
+        $end = (int) ($room['therm_setpoint_end_time'] ?? self::NO_END);
+        $this->checkAndUpdateCmd('therm_setpoint_end', $mode === 'manual' && $end > time() && $end < self::NO_END ? date('H:i', $end) : '');
+        if (isset($room['open_window'])) {
+            $this->checkAndUpdateCmd('open_window', $room['open_window'] ? 1 : 0);
+        }
+        if (isset($room['boost_status']) && is_object($this->getCmd('info', 'boost'))) {
+            $this->checkAndUpdateCmd('boost', $room['boost_status']);
+        }
+        if (isset($energy[$this->getConfiguration('mullerintuitiv_id')])) {
+            $this->checkAndUpdateCmd('energy', $energy[$this->getConfiguration('mullerintuitiv_id')]);
+        }
+    }
+
+    /** Plannings de chauffage de la maison (type « therm »), dans l'ordre de l'API. */
+    public static function thermSchedules(array $home): array
+    {
+        $list = [];
+        foreach ($home['therm_schedules'] ?? $home['schedules'] ?? [] as $schedule) {
+            if (($schedule['type'] ?? 'therm') === 'therm' && isset($schedule['name'], $schedule['id'])) {
+                $list[] = $schedule;
+            }
+        }
+        return $list;
     }
 
     /**
-     * @throws Exception
+     * Zone en cours du planning actif et heure du prochain changement : « Nuit -> 06:30 ».
+     * Le planning compte en minutes depuis lundi 00:00, à l'heure de la maison.
      */
-    public function getListValueNameSchedules(): string
+    public static function nextHeating(array $home, ?int $_now = null): string
     {
-        $homeschedulesidandname = schedules::getHomesSchedulesIdAndName();
-
-        $getlistvaluenameschedules = [];
-        $count = 0;
-        foreach ($homeschedulesidandname as $valuehomeschedule){
-            $getlistvaluenameschedules[] = $count++.'|'.$valuehomeschedule['name'];
+        $schedule = null;
+        foreach (self::thermSchedules($home) as $candidate) {
+            if (!empty($candidate['selected'])) {
+                $schedule = $candidate;
+            }
         }
-
-        return implode(";",$getlistvaluenameschedules);
+        if ($schedule === null || empty($schedule['timetable'])) {
+            return 'En cours';
+        }
+        try {
+            $tz = new DateTimeZone($home['timezone'] ?? date_default_timezone_get());
+        } catch (Exception $e) {
+            $tz = new DateTimeZone(date_default_timezone_get());
+        }
+        $now = new DateTime('@' . ($_now ?? time()));
+        $now->setTimezone($tz);
+        $minute = ((int) $now->format('N') - 1) * 1440 + (int) $now->format('G') * 60 + (int) $now->format('i');
+        $timetable = $schedule['timetable'];
+        usort($timetable, function ($a, $b) {
+            return $a['m_offset'] <=> $b['m_offset'];
+        });
+        // Plage en cours : la dernière commencée (celle de la fin de semaine si aucune ne l'est encore)
+        $count = count($timetable);
+        $position = $count - 1;
+        foreach ($timetable as $i => $slot) {
+            if ($slot['m_offset'] <= $minute) {
+                $position = $i;
+            }
+        }
+        $current = $timetable[$position];
+        // Prochain vrai changement : une plage d'une autre zone (une plage qui reprend la même zone ne change rien)
+        $next = $timetable[($position + 1) % $count];
+        for ($step = 1; $step < $count; $step++) {
+            $candidate = $timetable[($position + $step) % $count];
+            if ($candidate['zone_id'] !== $current['zone_id']) {
+                $next = $candidate;
+                break;
+            }
+        }
+        $names = [];
+        foreach ($schedule['zones'] ?? [] as $zone) {
+            $names[$zone['id']] = $zone['name'] !== '' ? $zone['name'] : 'Zone ' . $zone['id'];
+        }
+        $at = $next['m_offset'] % 1440;
+        return ($names[$current['zone_id']] ?? 'Zone') . ' -> ' . sprintf('%02d:%02d', intdiv($at, 60), $at % 60);
     }
 
+    /** Zones par type Intuis : [libellé si la zone n'a pas de nom, couleur, icône] */
+    const ZONE_TYPES = [
+        0 => ['Confort', '#F4C542', 'fa-sun'],
+        1 => ['Nuit', '#74BEF9', 'fa-moon'],
+        2 => ['Absent', '#9B8BD4', 'fa-sign-out-alt'],
+        3 => ['Hors gel', '#AED6F1', 'fa-snowflake'],
+        4 => ['Personnalisé', '#55BBBF', 'fa-bullseye'],
+        5 => ['Économie', '#62C389', 'fa-leaf'],
+        8 => ['À la maison', '#E8822A', 'fa-home'],
+    ];
+
     /**
-     * @throws Exception
+     * Semaine d'un planning : 7 jours (lundi d'abord), chacun une liste de plages [zone, début, fin] en minutes du jour.
+     * Une plage qui continue la même zone est fusionnée ; la nuit qui déborde de la veille ouvre le jour.
      */
-    public function updateApiMullerIntuitiv(string $mullerintuitivid): void
+    public static function scheduleDays(array $schedule): array
     {
-        $homes = homes::getHomes();
-        log::add('mullerintuitiv','debug',json_encode($homes));
-
-        foreach ($homes as $home){
-            $roomsupdate = rooms::getRooms($home['id']);
-            log::add('mullerintuitiv','debug',json_encode($roomsupdate));
-
-            if (strlen($mullerintuitivid) > 10 && $mullerintuitivid === $home['id']){
-                $homeschedulesidandname = schedules::getHomesSchedulesIdAndName();
-
-                $this->checkAndUpdateCmd('therm_mode', $this->replaceMode($home['therm_mode']));
-
-                foreach ($homeschedulesidandname as $valuehomeschedule){
-                    if (isset($valuehomeschedule['selected']) === true ){
-                        $sethomeschedule = $this->getCmd(null, 'setschedule');
-                        $getlistvalue = $sethomeschedule->getConfiguration('listValue');
-                        $listvalues = explode(';',$getlistvalue);
-                        foreach ($listvalues as $listvalue){
-                            $value = explode('|',$listvalue);
-                            $numberplanning = $value[0];
-                            $nameplanning = $value[1];
-
-                            if ($nameplanning === $valuehomeschedule['name']){
-                                $this->checkAndUpdateCmd('getschedule',$numberplanning);
-                            }
-                        }
-                    }
+        $timetable = $schedule['timetable'] ?? [];
+        usort($timetable, function ($a, $b) {
+            return $a['m_offset'] <=> $b['m_offset'];
+        });
+        $days = array_fill(0, 7, []);
+        if (count($timetable) == 0) {
+            return $days;
+        }
+        for ($day = 0; $day < 7; $day++) {
+            $start = $day * 1440;
+            // Zone active à minuit : la dernière plage commencée avant (celle de dimanche soir pour lundi)
+            $zone = end($timetable)['zone_id'];
+            foreach ($timetable as $slot) {
+                if ($slot['m_offset'] <= $start) {
+                    $zone = $slot['zone_id'];
                 }
-
-                $this->checkAndUpdateCmd('getchauffe', $this->getChauffe());
             }
-
-            foreach ($roomsupdate as $valueupdate){
-                if ($mullerintuitivid === $valueupdate['id']){
-                    $mullerintuitivmoduleroom = eqLogic::byLogicalId( 'mullerintuitiv_'.$mullerintuitivid, 'mullerintuitiv');
-                    $mullerintuitivbridgeroom = $mullerintuitivmoduleroom->getConfiguration('mullerintuitiv_therm_relay');
-
-                    $getroommeasure = measure::getRoomMeasures(
-                        strtotime(date('Y-m-d') . ' 23:59:59'),
-                        strtotime(date('Y-m-d')  . ' 00:00:00'),
-                        $mullerintuitivid,
-                        $mullerintuitivbridgeroom,
-                        $home['id']
-                    );
-
-                    $this->checkAndUpdateCmd('open_window', $valueupdate['open_window']);
-                    $this->checkAndUpdateCmd('therm_measured_temperature', $valueupdate['therm_measured_temperature']);
-                    $this->checkAndUpdateCmd('therm_setpoint_mode', $this->replaceMode($valueupdate['therm_setpoint_mode']));
-                    $this->checkAndUpdateCmd('therm_setpoint_temperature', $valueupdate['therm_setpoint_temperature']);
-                    $this->checkAndUpdateCmd('boost', $valueupdate['boost_status']);
-                    $this->checkAndUpdateCmd('energy', isset($getroommeasure['day'][0][1]));
+            $segments = [[$zone, 0, 1440]];
+            foreach ($timetable as $slot) {
+                if ($slot['m_offset'] <= $start || $slot['m_offset'] >= $start + 1440) {
+                    continue;
                 }
+                $at = $slot['m_offset'] - $start;
+                $last = count($segments) - 1;
+                if ($segments[$last][0] === $slot['zone_id']) {
+                    continue;
+                }
+                $segments[$last][2] = $at;
+                $segments[] = [$slot['zone_id'], $at, 1440];
+            }
+            $days[$day] = $segments;
+        }
+        return $days;
+    }
+
+    /** Fenêtre « Planning » : un onglet par planning, une barre par jour, repère de l'heure actuelle. */
+    public static function renderSchedules(array $homes, ?int $_now = null): string
+    {
+        $e = function ($text) {
+            return htmlspecialchars((string) $text, ENT_QUOTES, 'UTF-8');
+        };
+        $hm = function ($minutes) {
+            return sprintf('%02d:%02d', intdiv($minutes % 1440, 60), $minutes % 60);
+        };
+        $labels = ['Lun.', 'Mar.', 'Mer.', 'Jeu.', 'Ven.', 'Sam.', 'Dim.'];
+        $html = '';
+        $tab = 0;
+        foreach ($homes as $home) {
+            try {
+                $tz = new DateTimeZone($home['timezone'] ?? date_default_timezone_get());
+            } catch (Exception $ex) {
+                $tz = new DateTimeZone(date_default_timezone_get());
+            }
+            $now = new DateTime('@' . ($_now ?? time()));
+            $now->setTimezone($tz);
+            $today = (int) $now->format('N') - 1;
+            $minute = (int) $now->format('G') * 60 + (int) $now->format('i');
+            $schedules = self::thermSchedules($home);
+            $html .= '<div class="itp-home">';
+            if (count($homes) > 1) {
+                $html .= '<h4>' . $e($home['name'] ?? '') . '</h4>';
+            }
+            if (count($schedules) == 0) {
+                $html .= '<div class="alert alert-info">{{Aucun planning de chauffage}}</div></div>';
+                continue;
+            }
+            $html .= '<div class="itp-tabs">';
+            foreach ($schedules as $i => $schedule) {
+                $active = !empty($schedule['selected']);
+                $html .= '<button type="button" class="itp-tab' . ($active ? ' itp-current' : '') . '" data-itp="' . ($tab + $i) . '">' . $e($schedule['name']) . ($active ? ' <span class="itp-badge">{{actif}}</span>' : '') . '</button>';
+            }
+            $html .= '</div>';
+            foreach ($schedules as $i => $schedule) {
+                $active = !empty($schedule['selected']);
+                $zones = [];
+                foreach ($schedule['zones'] ?? [] as $zone) {
+                    $type = self::ZONE_TYPES[(int) ($zone['type'] ?? 4)] ?? self::ZONE_TYPES[4];
+                    $temps = array_column($zone['rooms_temp'] ?? [], 'temp');
+                    $zones[$zone['id']] = [
+                        'name' => ($zone['name'] ?? '') !== '' ? $zone['name'] : $type[0],
+                        'color' => $type[1],
+                        'icon' => $type[2],
+                        'temp' => count($temps) == 0 ? '' : (min($temps) == max($temps) ? min($temps) . ' °C' : min($temps) . ' à ' . max($temps) . ' °C'),
+                    ];
+                }
+                $html .= '<div class="itp-pane" data-itp-pane="' . ($tab + $i) . '"' . ($active || ($i == 0 && !array_filter(array_column($schedules, 'selected'))) ? '' : ' style="display:none"') . '>';
+                $html .= '<div class="itp-scale"><span></span><div>' . implode('', array_map(function ($h) {
+                    return '<i style="left:' . round($h / 24 * 100, 3) . '%">' . $h . 'h</i>';
+                }, [0, 6, 12, 18, 24])) . '</div></div>';
+                foreach (self::scheduleDays($schedule) as $day => $segments) {
+                    $html .= '<div class="itp-day' . ($active && $day == $today ? ' itp-today' : '') . '"><span>' . $labels[$day] . '</span><div class="itp-bar">';
+                    foreach ($segments as $segment) {
+                        $zone = $zones[$segment[0]] ?? ['name' => 'Zone ' . $segment[0], 'color' => '#888', 'icon' => 'fa-bullseye', 'temp' => ''];
+                        $width = ($segment[2] - $segment[1]) / 1440 * 100;
+                        $title = $zone['name'] . ' : ' . $hm($segment[1]) . ' – ' . ($segment[2] == 1440 ? '24:00' : $hm($segment[2])) . ($zone['temp'] !== '' ? ' (' . $zone['temp'] . ')' : '');
+                        $html .= '<div class="itp-seg" style="width:' . round($width, 3) . '%;background:' . $zone['color'] . '" title="' . $e($title) . '">'
+                            . ($width >= 9 ? $e($hm($segment[1])) : '') . '</div>';
+                    }
+                    if ($active && $day == $today) {
+                        $html .= '<div class="itp-now" style="left:' . round($minute / 1440 * 100, 3) . '%" title="' . $e('{{Maintenant}} ' . $hm($minute)) . '"></div>';
+                    }
+                    $html .= '</div></div>';
+                }
+                $html .= '<div class="itp-legend">';
+                foreach ($zones as $zone) {
+                    $html .= '<span><i class="fas ' . $zone['icon'] . '" style="color:' . $zone['color'] . '"></i> ' . $e($zone['name']) . ($zone['temp'] !== '' ? ' <small>' . $e($zone['temp']) . '</small>' : '') . '</span>';
+                }
+                if (isset($schedule['away_temp']) || isset($schedule['hg_temp'])) {
+                    $html .= '<span class="itp-muted">{{Absent}} ' . $e($schedule['away_temp'] ?? '?') . ' °C · {{Hors gel}} ' . $e($schedule['hg_temp'] ?? '?') . ' °C</span>';
+                }
+                $html .= '</div></div>';
+            }
+            $tab += count($schedules);
+            $html .= '</div>';
+        }
+        return $html;
+    }
+
+    /** Maison de l'équipement : la sienne, ou celle de la pièce (retrouvée une fois si besoin). */
+    public function homeId(): string
+    {
+        if ($this->isHome()) {
+            return (string) $this->getConfiguration('mullerintuitiv_id');
+        }
+        $homeId = (string) $this->getConfiguration('mullerintuitiv_home_id');
+        if ($homeId !== '') {
+            return $homeId;
+        }
+        foreach (homes::getHomes() as $home) {
+            if (in_array($this->getConfiguration('mullerintuitiv_id'), array_column($home['rooms'] ?? [], 'id'), true)) {
+                $this->setConfiguration('mullerintuitiv_home_id', $home['id']);
+                $this->save(true);
+                return $home['id'];
             }
         }
+        throw new Exception(__('Maison de cette pièce introuvable : relancez la synchronisation', __FILE__));
+    }
 
-        $this->refreshWidget();
+    /** Ordre au cloud, journalisé ; valeurs affichées tout de suite, puis relecture de la maison. */
+    public function order(string $_label, callable $_send, array $_optimistic = []): void
+    {
+        log::add('mullerintuitiv', 'info', $this->getHumanName() . ' : ' . $_label);
+        $homeId = $this->homeId();
+        $_send($homeId);
+        foreach ($_optimistic as $logicalId => $value) {
+            $this->checkAndUpdateCmd($logicalId, $value);
+        }
+        // Le cloud met un instant à refléter l'ordre
+        sleep(2);
+        self::refreshAll($homeId);
+    }
+
+    /** Crée une commande absente ; une commande existante garde son nom et ses réglages. */
+    private function ensureCmd(string $logicalId, string $name, string $type, string $subType, array $options = []): mullerintuitivCmd
+    {
+        $cmd = $this->getCmd(null, $logicalId);
+        if (is_object($cmd)) {
+            return $cmd;
+        }
+        $cmd = new mullerintuitivCmd();
+        $cmd->setName($name);
+        $cmd->setLogicalId($logicalId);
+        $cmd->setEqLogic_id($this->getId());
+        $cmd->setType($type);
+        $cmd->setSubType($subType);
+        $cmd->setGeneric_type($options['generic'] ?? ($type == 'info' ? 'GENERIC_INFO' : 'GENERIC_ACTION'));
+        foreach (['unit' => 'setUnite', 'visible' => 'setIsVisible', 'history' => 'setIsHistorized'] as $key => $setter) {
+            if (isset($options[$key])) {
+                $cmd->$setter($options[$key]);
+            }
+        }
+        if (isset($options['icon'])) {
+            $cmd->setDisplay('icon', $options['icon']);
+        }
+        if (isset($options['template'])) {
+            $cmd->setTemplate('dashboard', $options['template']);
+            $cmd->setTemplate('mobile', $options['template']);
+        }
+        foreach ($options['config'] ?? [] as $key => $value) {
+            $cmd->setConfiguration($key, $value);
+        }
+        if (isset($options['value'])) {
+            $cmd->setValue($options['value']->getId());
+        }
+        $cmd->save();
+        return $cmd;
     }
 
     /**
@@ -276,375 +580,149 @@ class mullerintuitiv extends eqLogic {
      */
     public function postSave(): void
     {
-        if (preg_match('/home/', $this->getLogicalId())){
-            $getmodehome = $this->getCmd(null, 'therm_mode');
-            if (!is_object($getmodehome)) {
-                $getmodehome = new mullerintuitivCmd();
-            }
-            $getmodehome->setName(__('Mode', __FILE__));
-            $getmodehome->setLogicalId('therm_mode');
-            $getmodehome->setEqLogic_id($this->getId());
-            $getmodehome->setGeneric_type('THERMOSTAT_MODE');
-            $getmodehome->setType('info');
-            $getmodehome->setSubType('string');
-            $getmodehome->save();
-
-            $setmodeschedule = $this->getCmd(null, 'homemodehome');
-            if (!is_object($setmodeschedule)) {
-                $setmodeschedule = new mullerintuitivCmd();
-            }
-            $setmodeschedule->setName(__('Home', __FILE__));
-            $setmodeschedule->setLogicalId('homemodehome');
-            $setmodeschedule->setEqLogic_id($this->getId());
-            $setmodeschedule->setDisplay('icon', '<i class="icon maison-home63"></i>');
-            $setmodeschedule->setGeneric_type('THERMOSTAT_SET_MODE');
-            $setmodeschedule->setType('action');
-            $setmodeschedule->setSubType('other');
-            $setmodeschedule->setValue($getmodehome->getId());
-            $setmodeschedule->save();
-
-            $setmodehg = $this->getCmd(null, 'homemodefrost');
-            if (!is_object($setmodehg)) {
-                $setmodehg = new mullerintuitivCmd();
-            }
-            $setmodehg->setName(__('Hors Gel', __FILE__));
-            $setmodehg->setLogicalId('homemodefrost');
-            $setmodehg->setEqLogic_id($this->getId());
-            $setmodehg->setDisplay('icon', '<i class="icon nature-snowflake"></i>');
-            $setmodehg->setGeneric_type('THERMOSTAT_SET_MODE');
-            $setmodehg->setType('action');
-            $setmodehg->setSubType('other');
-            $setmodehg->setValue($getmodehome->getId());
-            $setmodehg->save();
-
-            $setmodeaway = $this->getCmd(null, 'homemodeaway');
-            if (!is_object($setmodeaway)) {
-                $setmodeaway = new mullerintuitivCmd();
-            }
-            $setmodeaway->setName(__('Absent', __FILE__));
-            $setmodeaway->setLogicalId('homemodeaway');
-            $setmodeaway->setDisplay('icon', '<i class="fas fa-sign-out-alt"></i>');
-            $setmodeaway->setEqLogic_id($this->getId());
-            $setmodeaway->setGeneric_type('THERMOSTAT_SET_MODE');
-            $setmodeaway->setType('action');
-            $setmodeaway->setSubType('other');
-            $setmodeaway->setValue($getmodehome->getId());
-            $setmodeaway->save();
-
-            $gethomeschedule = $this->getCmd(null, 'getschedule');
-            if (!is_object($gethomeschedule)) {
-                $gethomeschedule = new mullerintuitivCmd();
-            }
-            $gethomeschedule->setName(__('Récupération du planning', __FILE__));
-            $gethomeschedule->setLogicalId('getschedule');
-            $gethomeschedule->setIsVisible(0);
-            $gethomeschedule->setEqLogic_id($this->getId());
-            $gethomeschedule->setType('info');
-            $gethomeschedule->setSubType('string');
-            $gethomeschedule->save();
-
-            $sethomeschedule = $this->getCmd(null, 'setschedule');
-            if (!is_object($sethomeschedule)) {
-                $sethomeschedule = new mullerintuitivCmd();
-            }
-            $sethomeschedule->setName(__('Appliquer le planning', __FILE__));
-            $sethomeschedule->setLogicalId('setschedule');
-            $sethomeschedule->setEqLogic_id($this->getId());
-            $sethomeschedule->setType('action');
-            $sethomeschedule->setSubType('select');
-            $sethomeschedule->setConfiguration('listValue', $this->getListValueNameSchedules());
-            $sethomeschedule->setValue($gethomeschedule->getId());
-            $sethomeschedule->save();
-
-            $getchauffe = $this->getCmd(null, 'getchauffe');
-            if (!is_object($getchauffe)) {
-                $getchauffe  = new mullerintuitivCmd();
-            }
-            $getchauffe->setName(__('Prochaine chauffe', __FILE__));
-            $getchauffe->setLogicalId('getchauffe');
-            $getchauffe->setEqLogic_id($this->getId());
-            $getchauffe->setType('info');
-            $getchauffe->setSubType('string');
-            $getchauffe->save();
-        } else {
-            $gettemp = $this->getCmd(null, 'therm_measured_temperature');
-            if (!is_object($gettemp)) {
-                $gettemp = new mullerintuitivCmd();
-            }
-            $gettemp->setName(__('Temperature', __FILE__));
-            $gettemp->setLogicalId('therm_measured_temperature');
-            $gettemp->setEqLogic_id($this->getId());
-            $gettemp->setTemplate('dashboard', 'line');
-            $gettemp->setTemplate('mobile', 'line');
-            $gettemp->setIsHistorized(1);
-            $gettemp->setDisplay('icon', '<i class="icon jeedom-thermometre-celcius"></i>');
-            $gettemp->setGeneric_type('THERMOSTAT_TEMPERATURE');
-            $gettemp->setUnite('°C');
-            $gettemp->setType('info');
-            $gettemp->setSubType('numeric');
-            $gettemp->save();
-
-            $getconstemp = $this->getCmd(null, 'therm_setpoint_temperature');
-            if (!is_object($getconstemp)) {
-                $getconstemp = new mullerintuitivCmd();
-            }
-            $getconstemp->setName(__('Thermostat', __FILE__));
-            $getconstemp->setLogicalId('therm_setpoint_temperature');
-            $getconstemp->setEqLogic_id($this->getId());
-            $getconstemp->setIsVisible(0);
-            $getconstemp->setGeneric_type('THERMOSTAT_SETPOINT');
-            $getconstemp->setUnite('°C');
-            $getconstemp->setType('info');
-            $getconstemp->setSubType('numeric');
-            $getconstemp->save();
-
-            $setconstemp = $this->getCmd(null, 'setconstemp');
-            if (!is_object($setconstemp)) {
-                $setconstemp = new mullerintuitivCmd();
-            }
-            $setconstemp->setName(__('Action Consigne Temperature', __FILE__));
-            $setconstemp->setLogicalId('setconstemp');
-            $setconstemp->setEqLogic_id($this->getId());
-            $setconstemp->setTemplate('dashboard','button');
-            $setconstemp->setTemplate('mobile','button');
-            $setconstemp->setGeneric_type('THERMOSTAT_SET_SETPOINT');
-            $setconstemp->setType('action');
-            $setconstemp->setSubType('slider');
-            $setconstemp->setConfiguration('minValue',0);
-            $setconstemp->setConfiguration('maxValue', 32);
-            $setconstemp->setValue($getconstemp->getId());
-            $setconstemp->save();
-
-            $getmoderoom = $this->getCmd(null, 'therm_setpoint_mode');
-            if (!is_object($getmoderoom)) {
-                $getmoderoom = new mullerintuitivCmd();
-            }
-            $getmoderoom->setName(__('Mode', __FILE__));
-            $getmoderoom->setLogicalId('therm_setpoint_mode');
-            $getmoderoom->setEqLogic_id($this->getId());
-            $getmoderoom->setGeneric_type('THERMOSTAT_MODE');
-            $getmoderoom->setType('info');
-            $getmoderoom->setSubType('string');
-            $getmoderoom->save();
-
-            $setmodehome = $this->getCmd(null, 'roommodehome');
-            if (!is_object($setmodehome)) {
-                $setmodehome = new mullerintuitivCmd();
-            }
-            $setmodehome->setName(__('Home', __FILE__));
-            $setmodehome->setLogicalId('roommodehome');
-            $setmodehome->setEqLogic_id($this->getId());
-            $setmodehome->setGeneric_type('THERMOSTAT_SET_MODE');
-            $setmodehome->setType('action');
-            $setmodehome->setSubType('other');
-            $setmodehome->setValue($getmoderoom->getId());
-            $setmodehome->setDisplay('icon', '<i class="icon maison-home63"></i>');
-            $setmodehome->save();
-
-            $setmodehg = $this->getCmd(null, 'roommodefrost');
-            if (!is_object($setmodehg)) {
-                $setmodehg = new mullerintuitivCmd();
-            }
-            $setmodehg->setName(__('Hors Gel', __FILE__));
-            $setmodehg->setLogicalId('roommodefrost');
-            $setmodehg->setEqLogic_id($this->getId());
-            $setmodehg->setGeneric_type('THERMOSTAT_SET_MODE');
-            $setmodehg->setType('action');
-            $setmodehg->setSubType('other');
-            $setmodehg->setValue($getmoderoom->getId());
-            $setmodehg->setDisplay('icon', '<i class="icon nature-snowflake"></i>');
-            $setmodehg->save();
-
-            $setmodeoff = $this->getCmd(null, 'roommodeoff');
-            if (!is_object($setmodeoff)) {
-                $setmodeoff = new mullerintuitivCmd();
-            }
-            $setmodeoff->setName(__('Off', __FILE__));
-            $setmodeoff->setLogicalId('roommodeoff');
-            $setmodeoff->setEqLogic_id($this->getId());
-            $setmodeoff->setGeneric_type('THERMOSTAT_SET_MODE');
-            $setmodeoff->setType('action');
-            $setmodeoff->setSubType('other');
-            $setmodeoff->setValue($getmoderoom->getId());
-            $setmodeoff->setDisplay('icon', '<i class="fas fa-stop"></i>');
-            $setmodeoff->save();
-
-            $getwindow = $this->getCmd(null, 'open_window');
-            if (!is_object($getwindow)) {
-                $getwindow = new mullerintuitivCmd();
-            }
-            $getwindow->setName(__('Fenêtre', __FILE__));
-            $getwindow->setLogicalId('open_window');
-            $getwindow->setEqLogic_id($this->getId());
-            $getwindow->setTemplate('dashboard','mullerintuitiv::windows');
-            $getwindow->setTemplate('mobile','mullerintuitiv::windows');
-            $getwindow->setGeneric_type('OPENING_WINDOW');
-            $getwindow->setType('info');
-            $getwindow->setSubType('binary');
-            $getwindow->save();
-
-            $setwindowsopen = $this->getCmd(null, 'windowsopen');
-            if (!is_object($setwindowsopen)) {
-                $setwindowsopen = new mullerintuitivCmd();
-            }
-            $setwindowsopen->setName(__('Ouverture de la fenêtre', __FILE__));
-            $setwindowsopen->setLogicalId('windowsopen');
-            $setwindowsopen->setEqLogic_id($this->getId());
-            $setwindowsopen->setType('action');
-            $setwindowsopen->setSubType('other');
-            $setwindowsopen->setValue($getwindow->getId());
-            $setwindowsopen->setDisplay('icon', self::ICONWINDOWSON);
-            $setwindowsopen->save();
-
-            $setwindowsclose = $this->getCmd(null, 'windowsclose');
-            if (!is_object($setwindowsclose)) {
-                $setwindowsclose = new mullerintuitivCmd();
-            }
-            $setwindowsclose->setName(__('Fermeture de la fenêtre', __FILE__));
-            $setwindowsclose->setLogicalId('windowsclose');
-            $setwindowsclose->setEqLogic_id($this->getId());
-            $setwindowsclose->setType('action');
-            $setwindowsclose->setSubType('other');
-            $setwindowsclose->setValue($getwindow->getId());
-            $setwindowsclose->setDisplay('icon', self::ICONWINDOWSOFF);
-            $setwindowsclose->save();
-
-            if ($this->getConfiguration('mullerintuitiv_type') === 'bathroom'){ // bathroom
-                $getboost = $this->getCmd(null, 'boost');
-                if (!is_object($getboost)) {
-                    $getboost = new mullerintuitivCmd();
-                }
-                $getboost->setName(__('Boost', __FILE__));
-                $getboost->setLogicalId('boost');
-                $getboost->setTemplate('dashboard','mullerintuitiv::boost');
-                $getboost->setTemplate('mobile','mullerintuitiv::boost');
-                $getboost->setEqLogic_id($this->getId());
-                $getboost->setType('info');
-                $getboost->setSubType('string');
-                $getboost->save();
-            }
-
-            $getenergy = $this->getCmd(null, 'energy');
-            if (!is_object($getenergy)) {
-                $getenergy = new mullerintuitivCmd();
-            }
-            $getenergy->setName(__('Consommation', __FILE__));
-            $getenergy->setLogicalId('energy');
-            $getenergy->setEqLogic_id($this->getId());
-            $getenergy->setGeneric_type('CONSUMPTION');
-            $getenergy->setTemplate('dashboard', 'line');
-            $getenergy->setIsHistorized(1);
-            $getenergy->setType('info');
-            $getenergy->setSubType('numeric');
-            $getenergy->setUnite('w');
-            $getenergy->save();
+        $this->ensureCmd('online', 'Connecté', 'info', 'binary', ['history' => 1]);
+        if ($this->isHome()) {
+            $mode = $this->ensureCmd('therm_mode', 'Mode', 'info', 'string', ['generic' => 'THERMOSTAT_MODE']);
+            $this->ensureCmd('homemodehome', 'Home', 'action', 'other', ['generic' => 'THERMOSTAT_SET_MODE', 'icon' => '<i class="icon maison-home63"></i>', 'value' => $mode]);
+            $this->ensureCmd('homemodefrost', 'Hors Gel', 'action', 'other', ['generic' => 'THERMOSTAT_SET_MODE', 'icon' => '<i class="icon nature-snowflake"></i>', 'value' => $mode]);
+            $this->ensureCmd('homemodeaway', 'Absent', 'action', 'other', ['generic' => 'THERMOSTAT_SET_MODE', 'icon' => '<i class="fas fa-sign-out-alt"></i>', 'value' => $mode]);
+            $schedule = $this->ensureCmd('getschedule', 'Récupération du planning', 'info', 'string', ['visible' => 0]);
+            // La liste des plannings est remplie à la lecture du cloud
+            $this->ensureCmd('setschedule', 'Appliquer le planning', 'action', 'select', ['value' => $schedule]);
+            $this->ensureCmd('getchauffe', 'Prochaine chauffe', 'info', 'string');
+            return;
         }
+        $this->ensureCmd('therm_measured_temperature', 'Temperature', 'info', 'numeric', ['unit' => '°C', 'history' => 1, 'generic' => 'THERMOSTAT_TEMPERATURE', 'template' => 'line', 'icon' => '<i class="icon jeedom-thermometre-celcius"></i>']);
+        $setpoint = $this->ensureCmd('therm_setpoint_temperature', 'Thermostat', 'info', 'numeric', ['unit' => '°C', 'visible' => 0, 'history' => 1, 'generic' => 'THERMOSTAT_SETPOINT']);
+        $this->ensureCmd('setconstemp', 'Action Consigne Temperature', 'action', 'slider', ['generic' => 'THERMOSTAT_SET_SETPOINT', 'template' => 'button', 'config' => ['minValue' => 7, 'maxValue' => 30, 'step' => 0.5], 'value' => $setpoint]);
+        $mode = $this->ensureCmd('therm_setpoint_mode', 'Mode', 'info', 'string', ['generic' => 'THERMOSTAT_MODE']);
+        $this->ensureCmd('therm_setpoint_end', 'Fin du mode manuel', 'info', 'string', ['visible' => 0]);
+        $this->ensureCmd('roommodehome', 'Home', 'action', 'other', ['generic' => 'THERMOSTAT_SET_MODE', 'icon' => '<i class="icon maison-home63"></i>', 'value' => $mode]);
+        $this->ensureCmd('roommodefrost', 'Hors Gel', 'action', 'other', ['generic' => 'THERMOSTAT_SET_MODE', 'icon' => '<i class="icon nature-snowflake"></i>', 'value' => $mode]);
+        $this->ensureCmd('roommodeoff', 'Off', 'action', 'other', ['generic' => 'THERMOSTAT_SET_MODE', 'icon' => '<i class="fas fa-stop"></i>', 'value' => $mode]);
+        $window = $this->ensureCmd('open_window', 'Fenêtre', 'info', 'binary', ['generic' => 'OPENING_WINDOW', 'template' => 'mullerintuitiv::windows']);
+        $this->ensureCmd('windowsopen', 'Ouverture de la fenêtre', 'action', 'other', ['icon' => self::ICONWINDOWSON, 'value' => $window]);
+        $this->ensureCmd('windowsclose', 'Fermeture de la fenêtre', 'action', 'other', ['icon' => self::ICONWINDOWSOFF, 'value' => $window]);
+        if ($this->getConfiguration('mullerintuitiv_type') === 'bathroom') {
+            $this->ensureCmd('boost', 'Boost', 'info', 'string', ['template' => 'mullerintuitiv::boost']);
+        }
+        $this->ensureCmd('energy', 'Consommation', 'info', 'numeric', ['unit' => 'kWh', 'history' => 1, 'generic' => 'CONSUMPTION', 'template' => 'line']);
+    }
+
+    /** Widget : maison (mode, planning, prochaine chauffe) ou pièce (température, consigne, mode, fenêtre). */
+    public function toHtml($_version = 'dashboard')
+    {
+        $replace = $this->preToHtml($_version);
+        if (!is_array($replace)) {
+            return $replace;
+        }
+        $version = jeedom::versionAlias($_version);
+        $data = ['type' => $this->isHome() ? 'home' : 'room', 'info' => [], 'actions' => [], 'schedules' => [], 'mobile' => $version == 'mobile'];
+        foreach ($this->getCmd('info') as $cmd) {
+            $data['info'][$cmd->getLogicalId()] = ['id' => intval($cmd->getId()), 'value' => $cmd->execCmd(), 'history' => $cmd->getIsHistorized() == 1];
+        }
+        $set = $this->getCmd('action', 'setschedule');
+        if (is_object($set)) {
+            foreach (explode(';', (string) $set->getConfiguration('listValue')) as $item) {
+                $parts = explode('|', $item, 2);
+                if (count($parts) == 2) {
+                    $data['schedules'][] = ['index' => $parts[0], 'name' => $parts[1]];
+                }
+            }
+        }
+        // Boutons seulement pour un utilisateur autorisé à exécuter
+        if ($this->hasRight('x')) {
+            foreach (['homemodehome', 'homemodefrost', 'homemodeaway', 'setschedule', 'setconstemp', 'roommodehome', 'roommodefrost', 'roommodeoff', 'windowsopen', 'windowsclose'] as $logicalId) {
+                $cmd = $this->getCmd('action', $logicalId);
+                if (is_object($cmd)) {
+                    $data['actions'][$logicalId] = intval($cmd->getId());
+                }
+            }
+        }
+        $id = 'intuisW' . $this->getId() . '_' . mt_rand();
+        $replace['#cmd#'] = '<div class="itw" id="' . $id . '"></div><script>' . file_get_contents(__DIR__ . '/../../desktop/js/widget.js')
+            . "\nintuisWidget.init(" . json_encode($id) . ', ' . json_encode($data, JSON_HEX_TAG | JSON_HEX_AMP) . ')</script>';
+        $replace['#eqLogic_class#'] = 'eqLogic_layout_default';
+        return $this->postToHtml($_version, template_replace($replace, getTemplate('core', $version, 'eqLogic')));
     }
 }
 
 class mullerintuitivCmd extends cmd {
-    /*     * *************************Attributs****************************** */
-//    public static $_widgetPossibility = ['custom' => false];
+
+    /** Modes : logicalId => [mode envoyé, libellé du journal, libellé enregistré] */
+    const HOME_MODES = [
+        'homemodehome' => ['schedule', 'maison en mode planning', 'Home'],
+        'homemodefrost' => ['hg', 'maison en hors gel', 'Hors Gel'],
+        'homemodeaway' => ['away', 'maison en mode absent', 'Absent'],
+    ];
+    const ROOM_MODES = [
+        'roommodehome' => ['home', 'pièce en mode planning', 'Home'],
+        'roommodefrost' => ['hg', 'pièce en hors gel', 'Hors Gel'],
+        'roommodeoff' => ['off', 'pièce à l\'arrêt', 'Arreter'],
+    ];
 
     /**
      * @throws Exception
      */
     public function execute($_options = []): void
     {
-        $mullerintuitivid = $this->getEqLogic()->getConfiguration('mullerintuitiv_id');
-        $homes = homes::getHomes();
+        /** @var mullerintuitiv $eqLogic */
+        $eqLogic = $this->getEqLogic();
+        $logicalId = $this->getLogicalId();
+        $id = (string) $eqLogic->getConfiguration('mullerintuitiv_id');
 
-        foreach ($homes as $home){
-            $mullerintuitivhome = eqLogic::byLogicalId( 'mullerintuitiv_home_'.$home['id'], 'mullerintuitiv');
-            $rooms = rooms::getRooms($home['id']);
-            $getconfighome = homes::getConfigHome($home['id']);
-            $thermsetpointdefaultduration = time()+(60 * $getconfighome[0]['therm_setpoint_default_duration']);
-
-            if ($this->getLogicalId() === 'homemodehome' && strlen($mullerintuitivid) > 10 && $mullerintuitivid === $home['id']){
-                homes::setModeHome('schedule', $home['id']);
-                $mullerintuitivhome->setDisplay('parameters',['style' => ''])->save();
-                foreach ($rooms as $room){
-                    $mullerintuitivmodule = eqLogic::byLogicalId( 'mullerintuitiv_'.$room['id'], 'mullerintuitiv');
-                    $mullerintuitivmodule->setDisplay('parameters',['style' => ''])->save();
-                }
-            }
-
-            if ($this->getLogicalId() === 'homemodefrost' && strlen($mullerintuitivid) > 10 && $mullerintuitivid === $home['id']){
-                homes::setModeHome(mullerintuitivApi::MODE['HG'], $home['id']);
-                $mullerintuitivhome->setDisplay('parameters',['style' => 'background-color: #505050 !important'])->save();
-                foreach ($rooms as $room){
-                    $mullerintuitivmodule = eqLogic::byLogicalId( 'mullerintuitiv_'.$room['id'], 'mullerintuitiv');
-                    $mullerintuitivmodule->setDisplay('parameters',['style' => 'background-color: #505050 !important'])->save();
-                }
-            }
-
-            if ($this->getLogicalId() === 'homemodeaway' && strlen($mullerintuitivid) > 10 && $mullerintuitivid === $home['id']){
-                homes::setModeHome(mullerintuitivApi::MODE['ABSENT'], $home['id']);
-                $mullerintuitivhome->setDisplay('parameters',['style' => 'background-color: #4155a3 !important'])->save();
-                foreach ($rooms as $room){
-                    $mullerintuitivmodule = eqLogic::byLogicalId( 'mullerintuitiv_'.$room['id'], 'mullerintuitiv');
-                    $mullerintuitivmodule->setDisplay('parameters',['style' => 'background-color: #4155a3 !important'])->save();
-                }
-            }
-
-            if ($this->getLogicalId() === 'setschedule' && strlen($mullerintuitivid) > 10 && $mullerintuitivid === $home['id']){
-                $selectvalue = (int)$_options['select'];
-                $listvalue = $this->getConfiguration('listValue');
-                $listvalues = explode(';',$listvalue);
-
-                foreach ($listvalues as $valuename){
-                    $value = explode('|',$valuename);
-                    $numberplanning = $value[0];
-                    $nameplanning = $value[1];
-                    $homeschedulesidandname = schedules::getHomesSchedulesIdAndName();
-
-                    foreach ($homeschedulesidandname as $valuehomeschedule){
-                        if ($nameplanning === $valuehomeschedule['name'] && $selectvalue === (int)$numberplanning){
-                            $id = $valuehomeschedule['id'];
-                            homes::setSwitchHomeSchedule($id, $home['id']);
-                            $this->getEqLogic()->checkAndUpdateCmd('getschedule',$selectvalue);
-                        }
-                    }
-                }
-            }
-
-            foreach ($rooms as $room){
-                $mullerintuitivmodule = eqLogic::byLogicalId( 'mullerintuitiv_'.$room['id'], 'mullerintuitiv');
-                if ($this->getLogicalId() === 'roommodehome' && $mullerintuitivid === $room['id']){
-                    rooms::setRoomMode($mullerintuitivid, mullerintuitivApi::MODE['HOME'], $home['id']);
-                    $mullerintuitivmodule->setDisplay('parameters',['style' => ''])->save();
-                }
-
-                if ($this->getLogicalId() === 'roommodefrost' && $mullerintuitivid === $room['id']){
-                    rooms::setRoomMode($mullerintuitivid, mullerintuitivApi::MODE['HG'], $home['id']);
-                    $mullerintuitivmodule->setDisplay('parameters',['style' => 'background-color: #505050 !important'])->save();
-                }
-
-                if ($this->getLogicalId() === 'roommodeoff' && $mullerintuitivid === $room['id']){
-                    rooms::setRoomMode($mullerintuitivid, mullerintuitivApi::MODE['OFF'], $home['id']);
-                    $mullerintuitivmodule->setDisplay('parameters',['style' => 'background-color: #a34141 !important'])->save();
-                }
-
-                if ($this->getLogicalId() === 'setconstemp' && $mullerintuitivid === $room['id']){
-                    rooms::setRoomTemperature($mullerintuitivid,(float)$_options['slider'], $thermsetpointdefaultduration, $home['id']);
-                    $mullerintuitivmodule->setDisplay('parameters',['style' => 'background-color: #ffab53 !important'])->save();
-                }
-
-                if ($this->getLogicalId() === 'windowsopen' && $mullerintuitivid === $room['id']){
-                    rooms::setRoomWindows($mullerintuitivid, true, $home['id']);
-                    sleep(4);
-                }
-
-                if ($this->getLogicalId() === 'windowsclose' && $mullerintuitivid === $room['id']){
-                    rooms::setRoomWindows($mullerintuitivid, false, $home['id']);
-                    sleep(4);
-                }
-            }
+        if (isset(self::HOME_MODES[$logicalId]) && $eqLogic->isHome()) {
+            list($mode, $label, $stored) = self::HOME_MODES[$logicalId];
+            $eqLogic->order($label, function ($homeId) use ($mode) {
+                homes::setModeHome($mode, $homeId);
+            }, ['therm_mode' => $stored]);
+            return;
         }
-
-        sleep(1);
-        foreach (mullerintuitiv::byType('mullerintuitiv') as $eqLogic) {
-                $eqLogic->updateApiMullerIntuitiv($eqLogic->getConfiguration('mullerintuitiv_id'));
+        if ($logicalId === 'setschedule' && $eqLogic->isHome()) {
+            $index = isset($_options['select']) && is_numeric($_options['select']) ? (int) $_options['select'] : -1;
+            $eqLogic->order('changement de planning', function ($homeId) use ($index) {
+                foreach (homes::getHomes() as $home) {
+                    if ($home['id'] !== $homeId) {
+                        continue;
+                    }
+                    $schedules = mullerintuitiv::thermSchedules($home);
+                    if (!isset($schedules[$index])) {
+                        throw new Exception(__('Planning inconnu', __FILE__));
+                    }
+                    homes::setSwitchHomeSchedule($schedules[$index]['id'], $homeId);
+                    return;
+                }
+                throw new Exception(__('Maison introuvable', __FILE__));
+            }, ['getschedule' => $index]);
+            return;
+        }
+        if ($eqLogic->isHome()) {
+            return;
+        }
+        if (isset(self::ROOM_MODES[$logicalId])) {
+            list($mode, $label, $stored) = self::ROOM_MODES[$logicalId];
+            $eqLogic->order($label, function ($homeId) use ($id, $mode) {
+                rooms::setRoomMode($id, $mode, $homeId);
+            }, ['therm_setpoint_mode' => $stored, 'therm_setpoint_end' => '']);
+            return;
+        }
+        if ($logicalId === 'setconstemp') {
+            $value = isset($_options['slider']) && is_numeric($_options['slider']) ? round((float) $_options['slider'] * 2) / 2 : null;
+            if ($value === null || $value < 5 || $value > 30) {
+                throw new Exception(__('Consigne entre 5 et 30 °C', __FILE__));
+            }
+            $minutes = max(1, (int) $eqLogic->getCache('default_duration', 180));
+            $end = time() + 60 * $minutes;
+            $eqLogic->order('consigne ' . $value . ' °C pendant ' . $minutes . ' min', function ($homeId) use ($id, $value, $end) {
+                rooms::setRoomTemperature($id, $value, $end, $homeId);
+            }, ['therm_setpoint_temperature' => $value, 'therm_setpoint_mode' => 'Manuel', 'therm_setpoint_end' => date('H:i', $end)]);
+            return;
+        }
+        if ($logicalId === 'windowsopen' || $logicalId === 'windowsclose') {
+            $open = $logicalId === 'windowsopen';
+            $eqLogic->order($open ? 'mode fenêtre ouverte' : 'fin du mode fenêtre ouverte', function ($homeId) use ($id, $open) {
+                rooms::setRoomWindows($id, $open, $homeId);
+            }, ['open_window' => $open ? 1 : 0]);
         }
     }
 }

@@ -39,7 +39,7 @@ try {
         $object = jeeObject::byId(init('object_id'));
 
         if (!is_object($object)) {
-            throw new Exception(__('Mullerintuitiv racine trouvé', __FILE__));
+            throw new Exception(__('Objet introuvable', __FILE__));
         }
 
         $return = ['object' => utils::o2a($object)];
@@ -57,42 +57,32 @@ try {
         }
         $return['date'] = $date;
 
-        $token = token::getAccesToken();
-        $gethomes = homes::getHomes();
+        $homes = [];
+        foreach (homes::getHomes() as $home) {
+            $homes[$home['id']] = $home;
+        }
+        $end = strtotime($date['end'] . ' 00:00:00 UTC');
+        $start = strtotime($date['start'] . ' 00:00:00 UTC');
+        $return['eqLogics'] = [];
 
+        // Chaque équipement avec sa seule maison (une pièce n'est plus mesurée contre toutes les maisons)
         foreach ($object->getEqLogic(true, false, 'mullerintuitiv') as $eqLogic) {
-            $mullerintuitiv = utils::o2a($eqLogic);
-            $mullerintuitivid = $mullerintuitiv['configuration']['mullerintuitiv_id'];
-            foreach ($gethomes as $home){
-                if (preg_match('/home/', $mullerintuitiv['logicalId'])){
-                    $gethomemeasure = measure::getHomeMeasures(
-                        $home['modules'][0]['id'],
-                        strtotime($date['end']  . ' 00:00:00 UTC'),
-                        strtotime($date['start']  . ' 00:00:00 UTC'),
-                        $home['id']
-                    );
-                    $return['eqLogics'][] = [
-                        'eqLogic' => $mullerintuitiv,
-                        'html' => $eqLogic->toHtml(init('version')),
-                        'gethomemeasure' => $gethomemeasure
-                    ];
-
-                } else {
-                    $mullerintuitivbridge = $mullerintuitiv['configuration']['mullerintuitiv_therm_relay'];
-                    $getroommeasure = measure::getRoomMeasures(
-                        strtotime($date['end']  . ' 00:00:00 UTC'),
-                        strtotime($date['start']  . ' 00:00:00 UTC'),
-                        $mullerintuitivid,
-                        $mullerintuitivbridge,
-                        $home['id']
-                    );
-                    $return['eqLogics'][] = [
-                        'eqLogic' => $mullerintuitiv,
-                        'html' => $eqLogic->toHtml(init('version')),
-                        'getroommeasure' => $getroommeasure
-                    ];
+            $entry = ['eqLogic' => utils::o2a($eqLogic), 'html' => $eqLogic->toHtml(init('version')), 'measures' => ['day' => [], 'week' => [], 'month' => []], 'error' => ''];
+            try {
+                $home = $homes[$eqLogic->homeId()] ?? null;
+                if ($home === null) {
+                    throw new Exception(__('Maison introuvable : relancez la synchronisation', __FILE__));
                 }
+                if ($eqLogic->isHome()) {
+                    $entry['measures'] = measure::getHomeMeasures($home['modules'][0]['id'], $end, $start, $home['id']);
+                } else {
+                    $entry['measures'] = measure::getRoomMeasures($end, $start, (string) $eqLogic->getConfiguration('mullerintuitiv_id'), (string) $eqLogic->getConfiguration('mullerintuitiv_therm_relay'), $home['id']);
+                }
+            } catch (Throwable $e) {
+                // Une mesure indisponible n'empêche pas d'afficher les autres
+                $entry['error'] = $e->getMessage();
             }
+            $return['eqLogics'][] = $entry;
         }
 
         ajax::success($return);

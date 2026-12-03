@@ -11,7 +11,7 @@ document.getElementById('bt_validChangeDate').addEventListener('click', function
 
 displayMullerintuitiv(object_id, '', '')
 
-function displayMullerintuitiv(object_id,_dateStart,_dateEnd) {
+function displayMullerintuitiv(object_id, _dateStart, _dateEnd) {
     domUtils.ajax({
         type: "POST",
         url: "plugins/mullerintuitiv/core/ajax/mullerintuitiv.ajax.php",
@@ -19,72 +19,86 @@ function displayMullerintuitiv(object_id,_dateStart,_dateEnd) {
             action: 'getMullerintuitiv',
             object_id: object_id,
             version: 'dashboard',
-            dateStart : _dateStart,
-            dateEnd : _dateEnd,
+            dateStart: _dateStart,
+            dateEnd: _dateEnd,
         },
         global: true,
         dataType: 'json',
-        error: function(error) {
+        error: function (error) {
             jeedomUtils.showAlert({
                 message: error.message,
                 level: 'danger'
             })
         },
-        success: function(data) {
+        success: function (data) {
             if (data.state !== 'ok') {
                 jeedomUtils.showAlert({
                     message: data.result,
                     level: 'danger'
                 })
+                return
             }
-            let icon = '';
+            let icon = ''
             if (isset(data.result.object.display) && isset(data.result.object.display.icon)) {
                 icon = data.result.object.display.icon
             }
-            document.getElementById('mullerintuitivname').innerHTML = icon + ' ' + data.result.object.name
+            let title = document.getElementById('mullerintuitivname')
+            title.innerHTML = icon + ' '
+            title.appendChild(document.createTextNode(data.result.object.name))
 
-            let dayseries = []
-            let weekseries = []
-            let monthseries = []
-            for (let i in data.result.eqLogics) {
-                let logicalid = data.result.eqLogics[i].eqLogic.logicalId
-                let regex = /home/
-                debugger
-                document.getElementById('mullerintuitivequipement').innerHTML = data.result.eqLogics[i].html
-                if (logicalid.match(regex)) {
-                    dayseries.push({
-                        name: data.result.eqLogics[i].eqLogic.name,
-                        data: data.result.eqLogics[i].gethomemeasure.day
-                    });
-                    weekseries.push({
-                        name: data.result.eqLogics[i].eqLogic.name,
-                        data: data.result.eqLogics[i].gethomemeasure.week
-                    });
-                    monthseries.push({
-                        name: data.result.eqLogics[i].eqLogic.name,
-                        data: data.result.eqLogics[i].gethomemeasure.month
-                    });
-                } else {
-                    dayseries.push({
-                        name: data.result.eqLogics[i].eqLogic.name,
-                        data: data.result.eqLogics[i].getroommeasure.day
-                    });
-                    weekseries.push({
-                        name: data.result.eqLogics[i].eqLogic.name,
-                        data: data.result.eqLogics[i].getroommeasure.week
-                    });
-                    monthseries.push({
-                        name: data.result.eqLogics[i].eqLogic.name,
-                        data: data.result.eqLogics[i].getroommeasure.month
-                    });
+            // Tous les widgets de l'objet (html() de Jeedom exécute leur script d'initialisation)
+            let widgets = document.getElementById('mullerintuitivequipement')
+            widgets.empty()
+            let series = { day: [], week: [], month: [] }
+            let errors = []
+            let hasData = false
+            for (let entry of data.result.eqLogics || []) {
+                let box = document.createElement('div')
+                box.style.marginBottom = '10px'
+                widgets.appendChild(box)
+                box.html(entry.html)
+                // Dans le panneau, le widget prend la largeur de la colonne et la hauteur de son contenu
+                // (la taille réglée pour le dashboard le coupait) ; le dashboard n'est pas modifié
+                let tile = box.querySelector('.eqLogic-widget')
+                if (tile) {
+                    tile.style.width = '100%'
+                    tile.style.height = 'auto'
+                    tile.style.minHeight = '0'
+                    tile.style.position = 'relative'
+                    tile.style.left = 'auto'
+                    tile.style.top = 'auto'
                 }
-
-                drawSimpleGraph('mullerintuitivday', dayseries, 'jours')
-                drawSimpleGraph('mullerintuitivweek', weekseries, 'semaines')
-                drawSimpleGraph('mullerintuitivmonth', monthseries, 'mois')
+                if (entry.error) {
+                    errors.push(entry.eqLogic.name + ' : ' + entry.error)
+                }
+                for (let scale of ['day', 'week', 'month']) {
+                    let points = (entry.measures && entry.measures[scale]) || []
+                    if (points.length) hasData = true
+                    series[scale].push({ name: entry.eqLogic.name, data: points })
+                }
             }
+            if (errors.length) {
+                jeedomUtils.showAlert({ message: errors.join('<br>'), level: 'warning' })
+            }
+            if (!hasData) {
+                for (let id of ['mullerintuitivday', 'mullerintuitivweek', 'mullerintuitivmonth']) {
+                    document.getElementById(id).innerHTML = ''
+                }
+                document.getElementById('mullerintuitivday').innerHTML = '<div class="alert alert-info">{{Aucune consommation remontée par Intuis sur cette période.}}</div>'
+                return
+            }
+            drawSimpleGraph('mullerintuitivday', series.day, 'jour')
+            drawSimpleGraph('mullerintuitivweek', series.week, 'semaine')
+            drawSimpleGraph('mullerintuitivmonth', series.month, 'mois')
         }
     })
+}
+
+// En-tête de la bulle selon l'échelle des barres
+const HEADERS = {
+    jour: '%A %e %B %Y',
+    semaine: 'Semaine du %e %B %Y',
+    mois: '%B %Y'
 }
 
 function drawSimpleGraph(_el, _serie, _type) {
@@ -93,54 +107,39 @@ function drawSimpleGraph(_el, _serie, _type) {
             renderTo: _el,
             type: 'column'
         },
-
         title: {
             text: 'Consommation par ' + _type
         },
-
+        // Une seule bulle en français pour toutes les séries de la barre
         tooltip: {
-            pointFormat: '{point.y} {{kwh}}',
+            split: false,
+            shared: true,
+            headerFormat: '<b>{point.key}</b><br/>',
+            xDateFormat: HEADERS[_type],
+            pointFormat: '<span style="color:{series.color}">●</span> {series.name} : {point.y} kWh<br/>',
             valueDecimals: 2
         },
-
-        scrollbar: {
-            enabled: false
-        },
-
-        navigator: {
-            enabled: false
-        },
-
-        rangeSelector: {
-            enabled: false
-        },
-
         plotOptions: {
             series: {
-                marker: {
-                    states: {
-                        hover: {
-                            fillColor: '#da6100'
-                        }
-                    }
-                },
-                events: {
-                    mouseOver: function() {
-                        originalColor = this.color
-
-                        this.update({
-                            color: '#da6100'
-                        })
-                    },
-                    mouseOut: function() {
-                        this.update({
-                            color: originalColor
-                        })
-                    }
+                // Chaque barre est un vrai jour, une vraie semaine ou un vrai mois
+                // (sinon Highcharts regroupe les points et affiche « Week from … »)
+                dataGrouping: {
+                    enabled: false
                 }
             }
         },
-
+        legend: {
+            enabled: _serie.length > 1
+        },
+        scrollbar: {
+            enabled: false
+        },
+        navigator: {
+            enabled: false
+        },
+        rangeSelector: {
+            enabled: false
+        },
         series: _serie
     })
 }

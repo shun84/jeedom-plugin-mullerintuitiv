@@ -21,278 +21,52 @@ if (!isConnect()) {
     throw new Exception('{{401 - Accès non autorisé}}');
 }
 
+// Plannings de chauffage en lecture seule (une lecture du cloud) ; ils se modifient dans l'application Intuis
 try {
-    $getschedules = schedules::getSchedules();
+    $content = mullerintuitiv::renderSchedules(homes::getHomes());
 } catch (Exception $e) {
-    ajax::error(displayException($e), $e->getCode());
+    $content = '<div class="alert alert-danger">' . htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8') . '</div>';
 }
 ?>
-
-<div class="planning" data-planning="<?php echo $getschedules['name'] ?>">
-    <ul class="nav nav-tabs" role="tablist">
-        <li role="presentation" class="active"><a style="border-radius: 5px;" role="tab" data-toggle="tab" href="#lundi">{{LUN.}}</a></li>
-        <li role="presentation"><a role="tab" data-toggle="tab" href="#mardi">{{MAR.}}</a></li>
-        <li role="presentation"><a role="tab" data-toggle="tab" href="#mercredi">{{MER.}}</a></li>
-        <li role="presentation"><a role="tab" data-toggle="tab" href="#jeudi">{{JEU.}}</a></li>
-        <li role="presentation"><a role="tab" data-toggle="tab" href="#vendredi">{{VEN.}}</a></li>
-        <li role="presentation"><a role="tab" data-toggle="tab" href="#samedi">{{SAM.}}</a></li>
-        <li role="presentation"><a role="tab" data-toggle="tab" href="#dimanche">{{DIM.}}</a></li>
-    </ul>
-
-    <div id="schedule" class="tab-content">
-        <div role="tabpanel" id="lundi" class="tab-pane active">
-            <ul class="list-group">
-                <?php
-                    foreach ($getschedules['planningall']['day']['lundi'] as $day){
-                        foreach ($day['plage'] as $lundi){
-                            if ($day['jour'] === 'Dimanche'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{DIM. ' . $lundi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } elseif ($day['jour'] === 'Mardi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{MAR. ' . $lundi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } else {
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{' . $lundi['date'] . '}}<div class="lignegrey"></div></li>';
-                            }
-
-                            foreach ($getschedules['planningall']['zones'] as $zone){
-                                if ($zone['id'] === $lundi['zone'] && $day['jour'] !== 'Mardi'){
-                                    if ($zone['name'] === 'À la maison'){
-                                        echo '<li style="background-color: rgb(241,155,100) !important" class="list-group-item planninglist"><i class="fas fa-home"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Nuit') {
-                                        echo '<li style="background-color: rgb(116,190,249) !important" class="list-group-item planninglist"><i class="far fa-moon"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Économie') {
-                                        echo '<li style="background-color: rgb(98,195,137) !important" class="list-group-item planninglist"><i class="fab fa-envira"></i> '.$zone['name'].'</li>';
-                                    } else {
-                                        echo '<li style="background-color: rgb(85,187,191) !important" class="list-group-item planninglist"><i class="fas fa-bullseye"></i> '.$zone['name'].'</li>';
-                                    }
-                                }
-                            }
-                        }
-                    }
-                ?>
-            </ul>
-        </div>
-        <div role="tabpanel" id="mardi" class="tab-pane">
-            <ul class="list-group">
-                <?php
-                    foreach ($getschedules['planningall']['day']['mardi'] as $day){
-                        foreach ($day['plage'] as $mardi){
-                            if ($day['jour'] === 'Lundi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{LUN. ' . $mardi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } elseif ($day['jour'] === 'Mercredi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{MER. ' . $mardi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } else {
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{' . $mardi['date'] . '}}<div class="lignegrey"></div></li>';
-                            }
-
-                            foreach ($getschedules['planningall']['zones'] as $zone){
-                                if ($zone['id'] === $mardi['zone'] && $day['jour'] !== 'Mercredi'){
-                                    if ($zone['name'] === 'À la maison'){
-                                        echo '<li style="background-color: rgb(241,155,100) !important" class="list-group-item planninglist"><i class="fas fa-home"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Nuit') {
-                                        echo '<li style="background-color: rgb(116,190,249) !important" class="list-group-item planninglist"><i class="far fa-moon"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Économie') {
-                                        echo '<li style="background-color: rgb(98,195,137) !important" class="list-group-item planninglist"><i class="fab fa-envira"></i> '.$zone['name'].'</li>';
-                                    } else {
-                                        echo '<li style="background-color: rgb(85,187,191) !important" class="list-group-item planninglist"><i class="fas fa-bullseye"></i> '.$zone['name'].'</li>';
-                                    }
-                                }
-                            }
-                        }
-                    }
-                ?>
-            </ul>
-        </div>
-        <div role="tabpanel" id="mercredi" class="tab-pane">
-            <ul class="list-group">
-                <?php
-                    foreach ($getschedules['planningall']['day']['mercredi'] as $day){
-                        foreach ($day['plage'] as $mercredi){
-                            if ($day['jour'] === 'Mardi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{MAR. ' . $mercredi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } elseif ($day['jour'] === 'Jeudi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{JEU. ' . $mercredi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } else {
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{' . $mercredi['date'] . '}}<div class="lignegrey"></div></li>';
-                            }
-
-                            foreach ($getschedules['planningall']['zones'] as $zone){
-                                if ($zone['id'] === $mercredi['zone'] && $day['jour'] !== 'Jeudi'){
-                                    if ($zone['name'] === 'À la maison'){
-                                        echo '<li style="background-color: rgb(241,155,100) !important" class="list-group-item planninglist"><i class="fas fa-home"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Nuit') {
-                                        echo '<li style="background-color: rgb(116,190,249) !important" class="list-group-item planninglist"><i class="far fa-moon"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Économie') {
-                                        echo '<li style="background-color: rgb(98,195,137) !important" class="list-group-item planninglist"><i class="fab fa-envira"></i> '.$zone['name'].'</li>';
-                                    } else {
-                                        echo '<li style="background-color: rgb(85,187,191) !important" class="list-group-item planninglist"><i class="fas fa-bullseye"></i> '.$zone['name'].'</li>';
-                                    }
-                                }
-                            }
-                        }
-                    }
-                ?>
-            </ul>
-        </div>
-        <div role="tabpanel" id="jeudi" class="tab-pane">
-            <ul class="list-group">
-                <?php
-                    foreach ($getschedules['planningall']['day']['jeudi'] as $day){
-                        foreach ($day['plage'] as $jeudi){
-                            if ($day['jour'] === 'Mercredi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{MER. ' . $jeudi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } elseif ($day['jour'] === 'Vendredi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{VEN. ' . $jeudi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } else {
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{' . $jeudi['date'] . '}}<div class="lignegrey"></div></li>';
-                            }
-
-                            foreach ($getschedules['planningall']['zones'] as $zone){
-                                if ($zone['id'] === $jeudi['zone'] && $day['jour'] !== 'Vendredi'){
-                                    if ($zone['name'] === 'À la maison'){
-                                        echo '<li style="background-color: rgb(241,155,100) !important" class="list-group-item planninglist"><i class="fas fa-home"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Nuit') {
-                                        echo '<li style="background-color: rgb(116,190,249) !important" class="list-group-item planninglist"><i class="far fa-moon"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Économie') {
-                                        echo '<li style="background-color: rgb(98,195,137) !important" class="list-group-item planninglist"><i class="fab fa-envira"></i> '.$zone['name'].'</li>';
-                                    } else {
-                                        echo '<li style="background-color: rgb(85,187,191) !important" class="list-group-item planninglist"><i class="fas fa-bullseye"></i> '.$zone['name'].'</li>';
-                                    }
-                                }
-                            }
-                        }
-                    }
-                ?>
-            </ul>
-        </div>
-        <div role="tabpanel" id="vendredi" class="tab-pane">
-            <ul class="list-group">
-                <?php
-                    foreach ($getschedules['planningall']['day']['vendredi'] as $day){
-                        foreach ($day['plage'] as $vendredi){
-                            if ($day['jour'] === 'Jeudi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{JEU. ' . $vendredi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } elseif ($day['jour'] === 'Samedi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{SAM. ' . $vendredi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } else {
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{' . $vendredi['date'] . '}}<div class="lignegrey"></div></li>';
-                            }
-
-                            foreach ($getschedules['planningall']['zones'] as $zone){
-                                if ($zone['id'] === $vendredi['zone'] && $day['jour'] !== 'Samedi'){
-                                    if ($zone['name'] === 'À la maison'){
-                                        echo '<li style="background-color: rgb(241,155,100) !important" class="list-group-item planninglist"><i class="fas fa-home"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Nuit') {
-                                        echo '<li style="background-color: rgb(116,190,249) !important" class="list-group-item planninglist"><i class="far fa-moon"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Économie') {
-                                        echo '<li style="background-color: rgb(98,195,137) !important" class="list-group-item planninglist"><i class="fab fa-envira"></i> '.$zone['name'].'</li>';
-                                    } else {
-                                        echo '<li style="background-color: rgb(85,187,191) !important" class="list-group-item planninglist"><i class="fas fa-bullseye"></i> '.$zone['name'].'</li>';
-                                    }
-                                }
-                            }
-                        }
-                    }
-                ?>
-            </ul>
-        </div>
-        <div role="tabpanel" id="samedi" class="tab-pane">
-            <ul class="list-group">
-                <?php
-                    foreach ($getschedules['planningall']['day']['samedi'] as $day){
-                        foreach ($day['plage'] as $samedi){
-                            if ($day['jour'] === 'Vendredi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{VEN. ' . $samedi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } elseif ($day['jour'] === 'Dimanche'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{DIM. ' . $samedi['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } else {
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{' . $samedi['date'] . '}}<div class="lignegrey"></div></li>';
-                            }
-
-                            foreach ($getschedules['planningall']['zones'] as $zone){
-                                if ($zone['id'] === $samedi['zone'] && $day['jour'] !== 'Dimanche'){
-                                    if ($zone['name'] === 'À la maison'){
-                                        echo '<li style="background-color: rgb(241,155,100) !important" class="list-group-item planninglist"><i class="fas fa-home"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Nuit') {
-                                        echo '<li style="background-color: rgb(116,190,249) !important" class="list-group-item planninglist"><i class="far fa-moon"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Économie') {
-                                        echo '<li style="background-color: rgb(98,195,137) !important" class="list-group-item planninglist"><i class="fab fa-envira"></i> '.$zone['name'].'</li>';
-                                    } else {
-                                        echo '<li style="background-color: rgb(85,187,191) !important" class="list-group-item planninglist"><i class="fas fa-bullseye"></i> '.$zone['name'].'</li>';
-                                    }
-                                }
-                            }
-                        }
-                    }
-                ?>
-            </ul>
-        </div>
-        <div role="tabpanel" id="dimanche" class="tab-pane">
-            <ul class="list-group">
-                <?php
-                    foreach ($getschedules['planningall']['day']['dimanche'] as $day){
-                        foreach ($day['plage'] as $dimanche){
-                            if ($day['jour'] === 'Samedi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{SAM. ' . $dimanche['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } elseif ($day['jour'] === 'Lundi'){
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{LUN. ' . $dimanche['date'] . '}}<div class="lignegreyday"></div></li>';
-                            } else {
-                                echo '<li class="list-group-item" style="margin-bottom: 5px;">{{' . $dimanche['date'] . '}}<div class="lignegrey"></div></li>';
-                            }
-
-                            foreach ($getschedules['planningall']['zones'] as $zone){
-                                if ($zone['id'] === $dimanche['zone'] && $day['jour'] !== 'Lundi'){
-                                    if ($zone['name'] === 'À la maison'){
-                                        echo '<li style="background-color: rgb(241,155,100) !important" class="list-group-item planninglist"><i class="fas fa-home"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Nuit') {
-                                        echo '<li style="background-color: rgb(116,190,249) !important" class="list-group-item planninglist"><i class="far fa-moon"></i> '.$zone['name'].'</li>';
-                                    } elseif ($zone['name'] === 'Économie') {
-                                        echo '<li style="background-color: rgb(98,195,137) !important" class="list-group-item planninglist"><i class="fab fa-envira"></i> '.$zone['name'].'</li>';
-                                    } else {
-                                        echo '<li style="background-color: rgb(85,187,191) !important" class="list-group-item planninglist"><i class="fas fa-bullseye"></i> '.$zone['name'].'</li>';
-                                    }
-                                }
-                            }
-                        }
-                    }
-                ?>
-            </ul>
-        </div>
-    </div>
-</div>
 <style>
-    .planninglist {
-        display: table-cell;
-        border-radius: 10px;
-        width: 350px;
-        height: 40px;
-        left: 50px;
-        color: white;
-        vertical-align: middle;
-    }
-
-    .lignegrey {
-        border-bottom: grey solid;
-        display:inline-block;
-        width: 85%;
-        margin-left: 10px;
-    }
-
-    .lignegreyday {
-        border-bottom: grey solid;
-        display:inline-block;
-        width: 77%;
-        margin-left: 10px;
-    }
-
-    /*.nav-tabs>li.active>a {*/
-    /*    color: white !important;*/
-    /*    background-color: rgb(241,155,100) !important;*/
-    /*}*/
+    .itp-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .itp-tab { border: 1px solid rgba(128,128,128,.45); border-radius: 8px; background: transparent; color: inherit; padding: 5px 12px; cursor: pointer; }
+    .itp-tab.itp-selected { background: #3498DB; border-color: #3498DB; color: #fff; }
+    .itp-badge { font-size: .75em; padding: 1px 6px; border-radius: 8px; background: #27AE60; color: #fff; margin-left: 4px; }
+    .itp-scale, .itp-day { display: flex; align-items: center; gap: 8px; }
+    .itp-scale > span, .itp-day > span { flex: none; width: 38px; font-size: .9em; }
+    .itp-scale > div { position: relative; flex: 1; height: 16px; font-size: .75em; opacity: .7; }
+    .itp-scale i { position: absolute; transform: translateX(-50%); font-style: normal; }
+    .itp-scale i:first-child { transform: none; }
+    .itp-scale i:last-child { transform: translateX(-100%); }
+    .itp-day { margin-bottom: 6px; }
+    .itp-today > span { font-weight: bold; }
+    .itp-bar { position: relative; flex: 1; display: flex; height: 26px; border-radius: 6px; overflow: hidden; }
+    .itp-seg { height: 100%; color: #fff; font-size: .75em; line-height: 26px; padding-left: 4px; overflow: hidden; white-space: nowrap; box-shadow: inset -1px 0 rgba(0,0,0,.15); }
+    .itp-now { position: absolute; top: 0; bottom: 0; width: 2px; background: #E74C3C; box-shadow: 0 0 0 1px rgba(255,255,255,.7); }
+    .itp-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; font-size: .9em; }
+    .itp-legend small, .itp-muted { opacity: .7; }
 </style>
+<div class="itp"><?php echo $content; ?></div>
 <script>
-    if (document.querySelector('.title')){
-        document.querySelector('.title').innerText = 'Planning - Actif -> '+ document.querySelector('.planning').dataset.planning
+(function () {
+    var root = document.currentScript.previousElementSibling;
+    // Onglets maison par maison
+    function show(home, index) {
+        home.querySelectorAll('[data-itp-pane]').forEach(function (pane) {
+            pane.style.display = pane.getAttribute('data-itp-pane') === index ? '' : 'none';
+        });
+        home.querySelectorAll('.itp-tab').forEach(function (tab) {
+            tab.classList.toggle('itp-selected', tab.getAttribute('data-itp') === index);
+        });
     }
+    root.addEventListener('click', function (event) {
+        var tab = event.target.closest('.itp-tab');
+        if (tab) show(tab.closest('.itp-home'), tab.getAttribute('data-itp'));
+    });
+    root.querySelectorAll('.itp-home').forEach(function (home) {
+        var visible = home.querySelector('[data-itp-pane]:not([style*="none"])');
+        if (visible) show(home, visible.getAttribute('data-itp-pane'));
+    });
+})();
 </script>
-
-
